@@ -12,7 +12,7 @@ import * as board from "./board.js";
 import * as game from "./game.js";
 import { refresh } from "./online.js";
 import { initSave } from "./save.js";
-import { buildUi, drawBackground, notePointerPress, noteSignedOut, toast } from "./screens.js";
+import { buildUi, drawBackground, notePointerPress, noteBoardTouch, noteSignedOut, toast } from "./screens.js";
 import { loadSfx, updateAudio } from "./audio.js";
 import { initStyles } from "./style.js";
 import { T } from "./i18n.js";
@@ -33,8 +33,8 @@ onSessionEnded(() => { noteSignedOut(); toast(T("starhermit.signedOut")); });
 onSuspend(() => game.suspend());
 
 // A press on the board is a pointer's or a finger's (Enter on the focused board is the keyboard's).
-onPointerButton((e) => { if (e.pressed && e.button === 0) notePointerPress(); });
-onTouch((e) => { if (e.phase === "start" || e.phase === "end") notePointerPress(); });
+onPointerButton((e) => { if (e.pressed && e.button === 0) notePointerPress(e.x,e.y); });
+onTouch(noteBoardTouch);
 
 // The manifest's actions (players rebind them in the runtime's Options).
 onAction((e) => {

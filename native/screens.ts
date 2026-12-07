@@ -18,14 +18,15 @@ import { openLocalizedOptions as openMenu } from "./l10n/menu.js";
 import { frame } from "starhermit:engine";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
-import { bindingLabel } from "starhermit:input";
+import { bindingLabel, type TouchEvent } from "starhermit:input";
 import { player } from "starhermit:platform";
 import * as board from "./board.js";
 import * as game from "./game.js";
 import { Content, Rules } from "./game.js";
 import { T } from "./i18n.js";
 import { copyInvite, signIn } from "./online.js";
-import { progress, syncStatus } from "./save.js";
+import { Store, progress, syncStatus } from "./save.js";
+import { COLORS } from "./style.js";
 import { isMuted, toggleMute } from "./audio.js";
 
 // -- Toast --------------------------------------------------------------------------
@@ -59,7 +60,10 @@ const PLAIN = ["av-btn"];
 function button(b: Btn, width: number | null): void {
   const style = b.style ?? PLAIN;
   const opts: ui.ButtonOptions = { ...(b.selected !== undefined ? { selected: b.selected } : {}) };
-  const s: ui.Style = width != null ? { width } : {};
+  const s: ui.Style = {
+    ...(width != null ? {width} : {}),
+    ...(b.selected&&(b.id.startsWith("deck-")||b.id.startsWith("face-"))?{background:COLORS.accent,text:{color:COLORS.accentInk}}:{})
+  };
   if (width != null && buttonWidth(b.text, style) > width) {
     const inner = width - 30;
     // (a face's paragraph takes the button's colour, not its weight)
@@ -158,11 +162,12 @@ function modeButtons(order: "title" | "modes"): Btn[] {
     lessons: { id: "m-lessons", text: T("m.lessons"), act: () => game.setScreen("lesson-select") },
     challenges: { id: "m-challenges", text: T("m.challenges"), act: () => game.setScreen("challenge-select") },
     practice: { id: "m-practice", text: T("m.practice"), act: () => game.setScreen("practice-select") },
+    works: { id: "m-works", text: T("m.works"), act: () => game.setScreen("works-select") },
     score: { id: "m-score", text: T("m.score"), act: game.startScoreChase },
   };
   return order === "title"
-    ? [b.play, b.daily, b.journey, b.lessons, b.challenges, b.practice, b.score]
-    : [b.lessons, b.journey, b.daily, b.challenges, b.practice, b.score];
+    ? [b.play, b.daily, b.journey, b.works, b.lessons, b.challenges, b.practice, b.score]
+    : [b.lessons, b.journey, b.works, b.daily, b.challenges, b.practice, b.score];
 }
 
 function titleScreen(w: number, v: View): void {
@@ -191,10 +196,21 @@ function journeySelect(w: number): void {
   p(T("journey.desc"), w);
   const prog = progress();
   actionGrid("journey", Content.JOURNEY.map((st, i) => {
-    const best = prog.journeyBest[st.id];
-    return { id: `j-${st.id}`, text: T(`j.${st.id}`) + (st.mastery ? " *" : "") + (best ? T("journey.best", { n: best }) : ""), act: () => game.startJourney(i) };
+    const best = prog.journeyBest[st.id],stars=prog.journeyStars[st.id]||0;
+    return { id: `j-${st.id}`, text: T(`j.${st.id}`) + (st.mastery ? " *" : "") + (best ? T("journey.best", { n: best }) : "")+(stars?" · "+"★".repeat(stars):""), act: () => game.startJourney(i) };
   }), w);
   foot("foot", [T("journey.mastery")], [back("mode-select")], w);
+}
+
+function worksSelect(w:number):void {
+  h2(T("m.works"));
+  p(T("works.desc"),w);
+  const stars=progress().worksStars;
+  actionGrid("works-orders",Content.WORK_ORDERS.map((order,i)=>({
+    id:"work-"+order.id,text:T(`work.${order.id}`)+(stars[order.id]?" · "+"★".repeat(stars[order.id]!):""),
+    act:()=>game.startWork(i)
+  })),w);
+  foot("foot",[],[back("mode-select")],w);
 }
 
 function lessonSelect(w: number): void {
@@ -250,6 +266,7 @@ function resultsScreen(w: number, v: View): void {
   h2(T(won ? "res.won" : "res.over"));
   p(won ? T("res.wonDesc", { n: Math.max(0, (st.cfg.tickLimit || 0) - st.tick) })
     : T(st.terminal?.reason === "resigned" ? "res.resigned" : "res.lost"), w);
+  if(won)ui.style("av-done").id("results-stars").label(T("works.stars",{n:Store.starsFor(st)}));
   const ticks = st.tick + (st.cfg.tickLimit ? ` / ${st.cfg.tickLimit}` : "");
   list([T("res.score", { n: st.score.total }), T("res.goods", { n: st.score.goods }), T("res.bonus", { n: st.score.contractBonus }),
     T("res.gold", { n: st.score.goldLeft }), T("res.speed", { n: st.score.speedBonus }), T("res.ticks", { n: ticks })], w, "res-list");
@@ -260,6 +277,11 @@ function resultsScreen(w: number, v: View): void {
   if (game.kind() === "journey" && game.journeyIndex >= 0 && game.journeyIndex < Content.JOURNEY.length - 1) {
     const next = game.journeyIndex + 1;
     actions.push({ id: "btn-next", text: T("btn.next"), act: () => game.startJourney(next) });
+  }
+  if(st.cfg.kind==="works"){
+    const next=Content.WORK_ORDERS.findIndex(order=>order.id===st.cfg.id)+1;
+    if(won&&next<Content.WORK_ORDERS.length)actions.push({id:"btn-next",text:T("btn.next"),act:()=>game.startWork(next)});
+    actions.push({id:"btn-works",text:T("m.works"),act:()=>game.setScreen("works-select")});
   }
   actions.push({ id: "btn-modes", text: T("btn.modes"), act: () => game.setScreen("mode-select") });
   actionGrid("res-actions", actions, w);
@@ -311,12 +333,33 @@ function infoPanel(w: number, v: View): void {
       ui.style(__l10nStyle("av-lesson")).id("lesson-text").paragraph(T(`lessonx.${lesson.id}`), inner);
       hr(inner);
     }
+    if(st.cfg.works){
+      const key="workx."+st.cfg.id;
+      ui.style("av-lesson").id("works-order-hint").paragraph(T(key),inner);
+    }
     for (const good of Object.keys(st.cfg.contracts)) {
       const need = st.cfg.contracts[good]!, have = st.progress[good] || 0;
-      ui.style(__l10nStyle(have >= need ? "av-done" : "av-row")).id(`contract-${good}`).paragraph(T("info.contract", { good: game.goodName(good), have, need }), inner);
+      ui.style(__l10nStyle(have >= need ? "av-done" : "av-row")).id(`contract-${good}`).paragraph(T("info.contract", { good: game.goodName(good), have: Math.min(have,need), need }), inner);
+    }
+    if(st.cfg.works){
+      const target=Math.max(0,...Object.values(st.cfg.works.research||{}));
+      if(target){
+        const n=st.research??0;
+        ui.style("av-row").id("works-research").label(T("works.research",{n:Math.min(n,target),target}));
+        ui.id("research-meter").progress(Math.min(1,n/target),inner);
+      }
+      const expedition=st.expedition;
+      if(expedition){
+        if(expedition.status==="ready"){
+          const order=st.cfg.works.expedition!;
+          const text=(st.research??0)<order.research?T("works.lock",{n:order.research}):T("works.expedition",{n:order.cost});
+          button({id:"expedition",text,act:game.launchExpedition},inner);
+        }else ui.style("av-row").id("expedition-status").paragraph(expedition.status==="travel"?
+          T("works.expeditionEta",{n:expedition.remaining}):T("works.expeditionReturned"),inner);
+      }
     }
     hr(inner);
-    ui.style(__l10nStyle("av-row")).id("info-score").label(T("info.score", { n: st.score.total }));
+    ui.style(__l10nStyle("av-row")).id("info-score").label(T("info.score", { n: st.terminal?st.score.total:st.score.goods+st.score.contractBonus }));
     ui.style(__l10nStyle("av-dim")).id("info-goods").label(T("info.goods", { n: st.score.goods }));
     ui.style(__l10nStyle("av-dim")).id("info-bonus").label(T("info.bonus", { n: st.score.contractBonus }));
     ui.style(__l10nStyle("av-dim")).id("info-gold").paragraph(T("info.gold", { n: st.score.goldLeft }), inner);
@@ -331,23 +374,50 @@ function toolPanel(w: number, v: View): void {
   const st = game.state!;
   const pad = v.short ? 8 : 12;
   const inner = w - pad * 2 - 2;
-  const tb = (id: game.Tool, text: string): void => button({ id: `tool-${id}`, text, style: ["av-tool"], selected: game.tool === id, act: () => game.setTool(id) }, inner);
+  const tb = (id: game.Tool, text: string): void => button({ id: "tool-"+id, text, style: ["av-tool"], selected: game.tool === id, act: () => {game.setTool(id);focusBoardFromTool();} }, inner);
   ui.style(__l10nStyle("av-panel")).column("tools", () => {
     tb("belt", T("tool.belt", { cost: Rules.beltCost(st) }));
     const cat = Rules.buildCatalog(st);
     for (const c of cat) {
-      if (c.kind !== "machine" || !c.recipe) continue;
-      const rec = Rules.recipeById(st.cfg, c.recipe)!;
-      const recipe = c.recipe;
-      const text = T("tool.machine", { name: game.recipeName(rec), in: game.goodName(rec.input), out: game.goodName(rec.output), cost: c.cost });
-      button({ id: `tool-machine-${recipe}`, text, style: ["av-tool", ...(c.afford ? [] : ["av-poor"])],
-        selected: game.tool === "machine" && game.recipeChoice === recipe, act: () => game.chooseMachine(recipe) }, inner);
+      if(c.kind==="belt")continue;
+      const lock=c.research&&(st.research??0)<c.research?T("works.lock",{n:c.research}):"";
+      if(c.kind!=="machine"||!c.recipe){
+        const id=c.kind as game.Tool;
+        const text=T("works.build",{name:T(`tn.${id}`),n:c.cost})+(lock?" · "+lock:"");
+        button({id:"tool-"+id,text,style:["av-tool",...(lock||!c.afford?["av-poor"]:[])],selected:game.tool===id,act:()=>game.setTool(id)},inner);
+        continue;
+      }
+      const recipe=c.recipe,rec=Rules.recipeById(st.cfg,recipe)!;
+      const input=rec.paint?Object.keys(rec.paint).map(game.goodName).join(" / "):
+        [rec.input,rec.extraInput].filter(Boolean).map(g=>game.goodName(g!)).join(" + ");
+      const output=rec.paint?Object.values(rec.paint).map(game.goodName).join(" / "):
+        [rec.output,rec.sideOutput].filter(Boolean).map(g=>game.goodName(g!)).join(" + ");
+      const text = T("tool.machine", { name: game.recipeName(rec), in: input, out: output, cost: c.cost })+(lock?" · "+lock:"");
+      button({ id: 'tool-machine-'+recipe, text, style: ["av-tool", ...(c.afford&&!lock ? [] : ["av-poor"])],
+        selected: game.tool === "machine" && game.recipeChoice === recipe, act: () => {game.chooseMachine(recipe);focusBoardFromTool();} }, inner);
     }
     if (cat.length < 2) ui.style(__l10nStyle("av-dim")).id("tool-none").paragraph(T("tool.none"), inner);
     tb("rotate", T("tool.rotate"));
     tb("remove", T("tool.remove"));
+    if(st.cfg.works?.tools.includes("pipe"))tb("remove-pipe",T("works.removePipe"));
+    if(st.cfg.works?.tools.includes("power"))tb("remove-power",T("works.removePower"));
+    if(st.cfg.works?.stamps){
+      hr(inner);
+      tb("copy",T("works.copy"));
+      if(game.tool==="copy")ui.style("av-dim").paragraph(T(game.copyStart?"works.pickEnd":"works.pickStart"),inner);
+      for(const [i,[id,stamp]] of Store.stamps(progress()).entries()){
+        const quote=Rules.stampQuote(st,stamp.pieces);
+        const text=T("works.stamp",{n:i+1})+" · "+(quote?T("works.stampQuote",{g:quote.gold,t:quote.ticks}):T("works.notAvailable"));
+        button({id:"stamp-"+(i+1),text,style:["av-tool"],selected:game.tool==="stamp"&&game.stampId===id,act:()=>game.selectStamp(id)},inner);
+        if(game.tool==="stamp"&&game.stampId===id)button({id:"forget-stamp",text:T("works.forget"),act:()=>game.removeStamp(id)},inner);
+      }
+    }
     if (st.cfg.upgrades) tb("upgrade", T("tool.upgrade"));
   }, { width: w, padding: pad, spacing: v.short ? 6 : 8 });
+}
+
+function clockByBoard(v: View): boolean {
+  return Boolean(game.state?.cfg.works) || (v.narrow && !v.short);
 }
 
 function actionPanel(w: number, v: View): void {
@@ -355,8 +425,10 @@ function actionPanel(w: number, v: View): void {
   const inner = w - pad * 2 - 2;
   const primary = ["av-btn", "av-primary", "av-big"];
   ui.style(__l10nStyle("av-panel")).column("actions", () => {
-    button({ id: "act-tick", text: T("act.tick"), style: primary, act: game.doTick }, inner);
-    button({ id: "act-auto", text: T(game.auto ? "act.stop" : "act.auto"), style: primary, act: game.toggleAuto }, inner);
+    if (!clockByBoard(v)) {
+      button({ id: "act-tick", text: T("act.tick"), style: primary, act: game.doTick }, inner);
+      button({ id: "act-auto", text: T(game.auto ? "act.stop" : "act.auto"), style: primary, act: game.toggleAuto }, inner);
+    }
     button({ id: "act-hint", text: T("act.hint"), style: primary, act: game.showHint }, inner);
     if (game.undoEnabled()) button({ id: "act-undo", text: T("act.undo"), act: game.undo }, inner);
     button({ id: "act-restart", text: T("btn.restart"), act: game.restart }, inner);
@@ -387,8 +459,27 @@ function legend(w: number): void {
 }
 
 /** Presses on the board this frame (a pointer or finger, not Enter on the focused board). */
-let boardPressFrame = -1;
-export function notePointerPress(): void { boardPressFrame = frame().frame; }
+let pointerPress: {x:number;y:number;time:number} | null = null;
+let touchStart: {id:number;x:number;y:number} | null = null;
+let touchEnd: {x:number;y:number;time:number;tap:boolean} | null = null;
+
+export function notePointerPress(x:number,y:number):void {
+  pointerPress={x,y,time:frame().time};
+}
+export function noteBoardTouch(event:TouchEvent):void {
+  if(event.control||!event.primary)return;
+  if(event.phase==="start"){
+    touchStart={id:event.id,x:event.x,y:event.y};
+    touchEnd=null;
+  }else if(touchStart?.id===event.id&&(event.phase==="end"||event.phase==="cancel")){
+    const tap=event.phase==="end"&&Math.hypot(event.x-touchStart.x,event.y-touchStart.y)<=14*ui.preferences().scale;
+    touchEnd={x:event.x,y:event.y,time:frame().time,tap};
+    touchStart=null;
+  }
+}
+function focusBoardFromTool():void {
+  if(game.state?.cfg.works&&pointerPress&&frame().time-pointerPress.time<=.12)ui.setFocus("board");
+}
 
 function boardWidget(width: number, height: number): void {
   const st = game.state!;
@@ -397,18 +488,30 @@ function boardWidget(width: number, height: number): void {
     role: "region", size: { width, height }, style: "av-board",
     draw: (r, state) => {
       const b = state.scale;
-      board.drawBoard(st, { x: r.x + b, y: r.y + b, width: r.width - 2 * b, height: r.height - 2 * b }, game.selected, names);
+      board.drawBoard(st, { x: r.x + b, y: r.y + b, width: r.width - 2 * b, height: r.height - 2 * b }, game.selected, names, game.copyStart);
     },
   });
   if (!res.activated) return;
-  const pt = res.pointer;
-  const b = ui.preferences().scale;
-  if (pt && pt.inside && Math.abs(boardPressFrame - frame().frame) <= 2) {
-    const c = board.cellAt(st, { x: b, y: b, width: res.width - 2 * b, height: res.height - 2 * b }, pt.x, pt.y);
-    if (!c) return;
-    game.selectCell(c.x, c.y);
-    game.applyToolAt(c.x, c.y);
-  } else game.applyToolAt(game.selected.x, game.selected.y);
+  if(res.keys?.some(key=>key==="Enter"||key==="Space"||key==="South")){
+    game.applyToolAt(game.selected.x,game.selected.y);
+    return;
+  }
+  const at=frame().time;
+  const touch=touchEnd&&at-touchEnd.time<.5?touchEnd:null;
+  const press=pointerPress&&at-pointerPress.time<.65?pointerPress:null;
+  const pt=touch??press;
+  pointerPress=null;touchEnd=null;
+  const b=ui.preferences().scale;
+  if(pt){
+    if(touch&&!touch.tap)return;
+    const chosen=board.cellAt(st,{x:res.x+b,y:res.y+b,width:res.width-2*b,height:res.height-2*b},pt.x,pt.y);
+    if(chosen){game.selectCell(chosen.x,chosen.y);game.applyToolAt(chosen.x,chosen.y);}
+    return;
+  }
+  if(res.pointer?.inside){
+    const chosen=board.cellAt(st,{x:b,y:b,width:res.width-2*b,height:res.height-2*b},res.pointer.x,res.pointer.y);
+    if(chosen){game.selectCell(chosen.x,chosen.y);game.applyToolAt(chosen.x,chosen.y);}
+  }
 }
 
 function boardColumn(w: number, maxH: number, v: View): void {
@@ -416,7 +519,25 @@ function boardColumn(w: number, maxH: number, v: View): void {
   const ar = st.cfg.board.cols / st.cfg.board.rows;
   const bw = Math.max(120, Math.min(w, maxH * ar));
   ui.column("canvas-wrap", () => {
-    boardWidget(bw, bw / ar);
+    if (clockByBoard(v)) {
+      const row:Btn[]=[
+        {id:"act-tick",text:T("act.tick"),act:game.doTick,style:BIG},
+        {id:"act-auto",text:T(game.auto?"act.stop":"act.auto"),act:game.toggleAuto}
+      ];
+      if(st.upper)row.push(
+        {id:"deck-0",text:T("works.lower"),selected:game.layer===0,act:()=>game.setLayer(0)},
+        {id:"deck-1",text:T("works.upper"),selected:game.layer===1,act:()=>game.setLayer(1)}
+      );
+      flow("work-clock",row,w,6);
+    }
+    boardWidget(bw,bw/ar);
+    if(st.cfg.works){
+      const directions=(["N","E","S","W"] as const).map(dir=>({
+        id:"face-"+dir,text:({N:"↑",E:"→",S:"↓",W:"←"})[dir],
+        selected:game.facing===dir,act:()=>{game.setFacing(dir);focusBoardFromTool();}
+      }));
+      flow("work-direction",[{id:"face-auto",text:T("works.facing"),selected:game.facing===null,act:()=>{game.setFacing(null);focusBoardFromTool();}},...directions],w,5);
+    }
     if (!v.short) legend(w);
   }, { width: w, align: v.short ? "center" : "start" });
 }
@@ -426,8 +547,7 @@ function playScreen(w: number, v: View): void {
   const gap = v.short ? 10 : 14;
   if (v.narrow && !v.short) {
     boardColumn(w, v.h * 0.62, v);
-    infoPanel(w, v);
-    toolPanel(w, v);
+    if(game.state?.cfg.works){toolPanel(w,v);infoPanel(w,v);}else{infoPanel(w,v);toolPanel(w,v);}
     actionPanel(w, v);
   } else if (v.short) {
     // short landscape: the columns keep 200 px and scroll; the board takes the height
@@ -493,6 +613,7 @@ export function buildUi(): void {
             case "journey-select": journeySelect(w); break;
             case "lesson-select": lessonSelect(w); break;
             case "challenge-select": challengeSelect(w); break;
+            case "works-select": worksSelect(w); break;
             case "practice-select": practiceSelect(w); break;
             case "help": helpScreen(w, v); break;
             case "paused": pausedScreen(w); break;

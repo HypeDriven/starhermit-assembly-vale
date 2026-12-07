@@ -29,7 +29,7 @@ import { frame, levelSettings, preferences, type GraphicsLevel, type QualityTier
 import { OffscreenCanvas, type OffscreenCanvasRenderingContext2D } from "starhermit:canvas";
 import * as draw from "starhermit:draw";
 import { loadClassic } from "starhermit:script";
-import { Content, Rules, type Cell, type Cfg, type Dir, type Item, type RulesEvent, type State } from "./rules.js";
+import { Content, Rules, type Cell, type Cfg, type Dir, type Item, type RulesEvent, type State, type Layer, type Network } from "./rules.js";
 
 loadClassic("js/gfx.js");
 
@@ -188,6 +188,13 @@ interface Particle {
   life: number; max: number; size: number; grow?: number; color: string; alpha?: number; glow?: boolean; spin?: number;
 }
 let lastState: State | null = null;
+let visibleLayer: Layer = 0;
+let networkSource: State | null = null;
+let liveNetworks: Record<Network,Set<string>> = {pipe:new Set(),power:new Set()};
+export function setLayer(layer:Layer):void {
+  visibleLayer=layer;tween=null;particles=[];
+  if(lastState)pos=itemPositions(lastState);
+}
 let pos: Record<number, [number, number]> = {};
 let tween: { from: Record<number, [number, number]>; start: number; dur: number } | null = null;
 let rollT = 1, rollStart = 0, rollDur = 170;
@@ -200,14 +207,15 @@ let tweenMsFn: () => number = () => 170;
 export function setTweenSource(fn: () => number): void { tweenMsFn = fn; }
 
 function itemPositions(state: State): Record<number, [number, number]> {
-  const cs = cellSize(state.cfg), out: Record<number, [number, number]> = {};
-  for (let y = 0; y < state.cfg.board.rows; y++) for (let x = 0; x < state.cfg.board.cols; x++) {
-    const c = state.grid[y]![x];
-    if (!c) continue;
-    if ((c.k === "belt" || c.k === "source") && c.itemRef) out[c.itemRef.id] = [x * cs + cs / 2, y * cs + cs / 2];
-    else if (c.k === "machine") {
-      if (c.inBuf) out[c.inBuf.id] = [x * cs + cs * 0.24, y * cs + cs * 0.24];
-      if (c.outBuf) out[c.outBuf.id] = [x * cs + cs * 0.76, y * cs + cs * 0.76];
+  const cs=cellSize(state.cfg),out:Record<number,[number,number]>={};
+  const grid=visibleLayer===1?state.upper??state.grid:state.grid;
+  const slots=[["itemRef",.5,.5],["inBuf",.24,.28],["extraBuf",.24,.68],["outBuf",.76,.28],["sideBuf",.76,.68]] as const;
+  for(let y=0;y<state.cfg.board.rows;y++)for(let x=0;x<state.cfg.board.cols;x++){
+    const cell=grid[y]![x];
+    if(!cell)continue;
+    for(const [slot,dx,dy] of slots){
+      const it=cell[slot];
+      if(it)out[it.id]=[(x+dx)*cs,(y+dy)*cs];
     }
   }
   return out;
@@ -237,7 +245,7 @@ export function changed(state: State, events: RulesEvent[], ticked: boolean): vo
   }
   pos = next;
   lastState = state;
-  burstEvents(state, events, L);
+  burstEvents(state,events.filter(e=>(e.layer??0)===visibleLayer),L);
 }
 
 function addParticle(p: Particle, L: Look): void {
@@ -559,9 +567,35 @@ function drawWaterShimmer(state: State, t: number): void {
   }
 }
 
+function drawNetworks(state:State,cs:number):void {
+  const works=state.cfg.works!;
+  for(const kind of ["pipe","power"] as const){
+    const root=works.supplies?.[kind];
+    const entries=state.utility?.[kind];
+    if(!root||!entries)continue;
+    const rootKey=root.x+","+root.y,points=new Set([...Object.keys(entries),rootKey]);
+    const shift=kind==="pipe"?-.13:.13,tint=kind==="pipe"?"#8df1fc":"#ffdb6a";
+    for(const point of points){
+      const [x,y]=point.split(",").map(Number) as [number,number];
+      const cx=(x+.5+shift)*cs,cy=(y+.5+shift)*cs;
+      const color=liveNetworks[kind].has(point)?tint:"#667280";
+      for(const [dx,dy] of [[1,0],[0,1]] as const){
+        if(points.has((x+dx)+","+(y+dy)))line(cx,cy,cx+dx*cs,cy+dy*cs,color,Math.max(2,cs*.08));
+      }
+      disc(cx,cy,cs*.09,color);
+      if(point===rootKey)label(kind==="pipe"?"≈":"ϟ",cx,cy-cs*.2,tint,Math.round(cs*.28),true);
+    }
+  }
+  if(works.expedition&&state.expedition?.status!=="returned"){
+    const p=works.expedition;
+    strokeBox((p.x+.12)*cs,(p.y+.12)*cs,cs*.76,cs*.76,"#bcede2",2);
+    label("⚑",(p.x+.5)*cs,(p.y+.5)*cs,"#bcede2",Math.round(cs*.36),true);
+  }
+}
+
 /** Draws the board into a window rectangle (its aspect is the board's). */
 export function drawBoard(state: State, r: { x: number; y: number; width: number; height: number }, sel: { x: number; y: number } | null,
-  names: { good(id: string): string; recipe(id: string | undefined): string }): void {
+  names: { good(id: string): string; recipe(id: string | undefined): string }, copy: {x:number;y:number}|null = null): void {
   L = currentLook();
   if (!sprites) sprites = paintSprites();
   const cfg = state.cfg, cols = cfg.board.cols, rows = cfg.board.rows;
@@ -585,12 +619,14 @@ export function drawBoard(state: State, r: { x: number; y: number; width: number
   }
   const animated = L.animation === "animated";
 
-  // The terrain: painted at the window's pixel ratio capped by the budget
-  // (the browser build's backing store), repainted once a new size holds.
-  const scale = frame().scale;
-  const ratio = Math.min(scale, L.budget.maxDpr) / scale;
+  // Keep the rasterized terrain within the current engine level's budgets.
+  // The board geometry and hit targets still use the full window rectangle.
+  const { scale, level } = frame();
+  const budgets = levelSettings(level);
+  const ratio = Math.min(scale, L.budget.maxDpr, budgets.pixelRatioCap) / scale;
   let pw = Math.max(cols, Math.round(r.width * ratio)), ph = Math.max(rows, Math.round(r.height * ratio));
-  const fit = Math.min(1, 4096 / pw, 4096 / ph, Math.sqrt(8388608 / (pw * ph)));
+  const textureLimit = Math.min(4096, budgets.maxTextureSize);
+  const fit = Math.min(1, textureLimit / pw, textureLimit / ph, Math.sqrt(8388608 / (pw * ph)));
   pw = Math.floor(pw * fit); ph = Math.floor(ph * fit);
   const key = [cfg.id, cfg.theme, cols, rows, cfg.seed, (cfg.terrain ?? []).length, L.detail, L.budget.tufts, L.budget.flowers, pw, ph].join("|");
   if (key !== layerKey) {
@@ -604,14 +640,32 @@ export function drawBoard(state: State, r: { x: number; y: number; width: number
   if (animated && L.grade === "on") drawClouds(t, lw, lh);
 
   const cs = csL;
+  const grid=visibleLayer===1?state.upper??state.grid:state.grid;
+  if(networkSource!==state){
+    liveNetworks={pipe:Rules.networkState(state,"pipe"),power:Rules.networkState(state,"power")};
+    networkSource=state;
+  }
+  if(visibleLayer===0&&cfg.works)drawNetworks(state,cs);
+  if(visibleLayer===1){
+    for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+      const below=state.grid[y]![x];
+      if(below?.dir)arrow((x+.5)*cs,(y+.5)*cs,below.dir,cs*.2,"#637482",2);
+    }
+  }
+  if(copy)strokeBox((copy.x+.05)*cs,(copy.y+.05)*cs,cs*.9,cs*.9,"#6debfc",Math.max(2,cs*.06));
   // belts and sources (under machines)
   for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
-    const cell = state.grid[y]![x];
+    const cell = grid[y]![x];
     if (!cell) continue;
     const cx = x * cs + cs / 2, cy = y * cs + cs / 2;
     if (cell.k === "belt") {
       beltBody(x, y, cell, th, roll);
       arrow(cx, cy, cell.dir, cs * 0.26, th.accent, Math.max(2, cs * 0.07));
+    } else if (cell.k==="haul"||cell.k==="robot"||cell.k==="lift") {
+      const color=cell.k==="haul"?"#684446":cell.k==="robot"?"#456d73":"#345476";
+      block((x+.09)*cs,(y+.09)*cs,cs*.82,cs*.82,color);
+      label(cell.k==="lift"?(visibleLayer===0?"↑":"↓"):cell.k==="haul"?"◫":"◆",cx,cy-cs*.12,"#f8f3dc",Math.round(cs*.28),true);
+      arrow(cx,cy+cs*.28,cell.dir,cs*.15,"#ffd166",2);
     } else if (cell.k === "source") {
       const meta = Content.GOOD_META[cell.item ?? ""] ?? { color: "#cccccc", name: cell.item ?? "" };
       block(x * cs + cs * 0.08, y * cs + cs * 0.08, cs * 0.84, cs * 0.84, "#3b3f45");
@@ -623,39 +677,52 @@ export function drawBoard(state: State, r: { x: number; y: number; width: number
   }
   // goods on belts/sources drawn after all belts so gliding goods pass over neighbours
   for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
-    const cell = state.grid[y]![x];
-    if (cell && (cell.k === "belt" || cell.k === "source") && cell.itemRef) good(cell.itemRef, x * cs + cs / 2, y * cs + cs / 2);
+    const cell = grid[y]![x];
+    if (cell?.itemRef) good(cell.itemRef, x * cs + cs / 2, y * cs + cs / 2);
   }
 
   // machines
   for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
-    const m = state.grid[y]![x];
+    const m = grid[y]![x];
     if (!m || m.k !== "machine") continue;
     const level = m.level ?? 1;
     const mx = x * cs, my = y * cs, mcx = mx + cs / 2, mcy = my + cs / 2;
     block(mx + cs * 0.08, my + cs * 0.08, cs * 0.84, cs * 0.84, "#5b3f7a");
     strokeBox(mx + cs * 0.08, my + cs * 0.08, cs * 0.84, cs * 0.84, level >= 3 ? "#e74c3c" : level >= 2 ? "#f1c40f" : "#2b1d3a", level >= 2 ? 3 : 2);
     const rec = Rules.recipeById(cfg, m.recipe);
-    const working = !!(m.inBuf && !m.outBuf);
+    const stateInfo=Rules.machineStatus(state,x,y,visibleLayer,liveNetworks)!;
+    const working=stateInfo.reason==="working";
     if (working && L.bloom === "on") {
       const pulse = animated ? 0.75 + 0.25 * Math.sin(t / 260 + x * 1.3 + y) : 1;
       glow(mcx, mcy - cs * 0.06, cs * 0.42, "#ffb35c", 0.32 * pulse);
     }
-    if (L.detail === "detailed" && rec && (m.prog ?? 0) > 0) {
-      const pt = Rules.processTime(rec, level), fr = Math.min(1, (m.prog ?? 0) / pt);
-      rect(mx + cs * 0.16, my + cs * 0.8, cs * 0.68, cs * 0.05, "rgba(0,0,0,0.35)");
-      rect(mx + cs * 0.16, my + cs * 0.8, cs * 0.68 * fr, cs * 0.05, "#ffd166");
-    }
-    label(rec ? names.recipe(m.recipe).charAt(0) : "?", mcx, mcy - cs * 0.06, "#ffffff", null, true);
-    label(`L${level}`, mcx, mcy + cs * 0.26, "#ded3ea", Math.round(cs * 0.2));
+    const corners=[[.24,.28],[.76,.28],...(rec?.extraInput?[[.24,.68]]:[]),...(rec?.sideOutput?[[.76,.68]]:[])];
+    for(const [dx,dy] of corners)disc(mx+dx!*cs,my+dy!*cs,cs*.102,"#36284a");
+    const barY=my+cs*.84;
+    rect(mx+cs*.18,barY,cs*.64,cs*.055,"#261b36");
+    const warning=["jammed","dry","unpowered","wrong-input"].includes(stateInfo.reason);
+    const fill=warning||stateInfo.reason==="ready"?1:stateInfo.progress/stateInfo.time;
+    if(fill>0)rect(mx+cs*.18,barY,cs*.64*fill,cs*.055,warning?"#ffa074":"#ffd166");
+    if(warning)label(stateInfo.reason==="dry"?"≈":stateInfo.reason==="unpowered"?"ϟ":"!",mcx,my+cs*.18,"#ffd099",Math.round(cs*.2),true);
+    const machineMark=rec?.sideOutput?"Y":rec?.extraInput?"▤":rec?names.recipe(m.recipe).charAt(0):"?";
+    label(machineMark,mcx,mcy-cs*.06,"#ffffff",null,true);
+    if(!warning)label("L"+level,mcx,mcy+cs*.19,"#ded3ea",Math.round(cs*.16));
     const dv = Rules.DIRS[m.dir ?? "E"] ?? [1, 0];
-    arrow(mcx + dv[0] * cs * 0.3, mcy + dv[1] * cs * 0.3, m.dir, cs * 0.1, "#ffd166", 2);
-    if (m.inBuf) good(m.inBuf, mx + cs * 0.24, my + cs * 0.24);
-    if (m.outBuf) good(m.outBuf, mx + cs * 0.76, my + cs * 0.76);
+    arrow(mcx+dv[0]*cs*.35,mcy+dv[1]*cs*.35,m.dir,cs*.13,"#ffd166",2);
+    if(rec?.sideOutput){
+      const right={N:"E",E:"S",S:"W",W:"N"} as const;
+      const side=right[m.dir??"E"];
+      arrow(mcx-dv[1]*cs*.36,mcy+dv[0]*cs*.36,side,cs*.14,"#80e9ff",2);
+    }
+    if(m.inBuf)good(m.inBuf,mx+cs*.24,my+cs*.28);
+    if(m.extraBuf)good(m.extraBuf,mx+cs*.24,my+cs*.68);
+    if(m.outBuf)good(m.outBuf,mx+cs*.76,my+cs*.28);
+    if(m.sideBuf)good(m.sideBuf,mx+cs*.76,my+cs*.68);
   }
 
   // Exchange
   const sx = cfg.sink.x * cs, sy = cfg.sink.y * cs, scx = sx + cs / 2, scy = sy + cs / 2;
+  if(visibleLayer===0){
   block(sx + cs * 0.06, sy + cs * 0.06, cs * 0.88, cs * 0.88, "#b5342a");
   if (L.detail === "detailed") { // striped awning along the top edge
     for (let s = 0; s < 6; s++) rect(sx + cs * 0.06 + s * cs * 0.88 / 6, sy + cs * 0.06, cs * 0.88 / 6, cs * 0.14, s % 2 ? "#8e2219" : "#e9d6b0");
@@ -663,6 +730,7 @@ export function drawBoard(state: State, r: { x: number; y: number; width: number
   }
   if (L.bloom === "on") glow(scx, scy + cs * 0.04, cs * (0.5 + 0.25 * flash), "#ffd98a", 0.22 + 0.4 * flash);
   label("$", scx, scy + (L.detail === "detailed" ? cs * 0.05 : 0), "#ffe9c4", Math.round(cs * 0.45), true);
+  }else strokeBox(sx+cs*.12,sy+cs*.12,cs*.76,cs*.76,"#e9a287",2);
 
   // particles
   for (const p of particles) {

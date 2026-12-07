@@ -108,11 +108,11 @@
         'o~~~.....',
         '.~~~.#...',
         '.~~~.....',
-        '.~~~....X',
+        '........X',
         '.~~~.#...',
         't~~~.....'
       ],
-      dirs: { o: 'E', t: 'E' }, rates: { o: 4, t: 5 }
+      dirs: { o: 'S', t: 'N' }, rates: { o: 4, t: 5 }
     },
     delta: {
       rows: [
@@ -199,11 +199,18 @@
         '....#....',
         '....t....'
       ],
-      dirs: { o: 'S', w: 'E', t: 'N' }, rates: { o: 4, w: 4, t: 5 }
+      dirs: { o: 'E', w: 'E', t: 'E' }, rates: { o: 4, w: 4, t: 5 }
     }
   };
 
-  var SOURCE_CHAR = { o: 'ore', t: 'timber', w: 'wool' };
+  Object.assign(LAYOUTS,{
+    dyehouse:{rows:['o.......','.......X','p.......','........','........'],rates:{o:4,p:4}},
+    splitworks:{rows:['........','p......X','........','........'],rates:{p:5}},
+    canalworks:{rows:['..~~~~~...','o.~~~~~..X','..~~~~~...'],rates:{o:4}},
+    overpass:{rows:['........','o......X','###.####','~~~w~~..'],dirs:{w:'N'},rates:{o:5,w:5}},
+    expedition:{rows:['........','o......X','#######.','..~.....','........'],rates:{o:4}}
+  });
+  var SOURCE_CHAR = { o: 'ore', t: 'timber', w: 'wool', p:'plate' };
 
   function layoutToTerrain(layout) {
     var terrain = [], sources = [], sink = null;
@@ -352,6 +359,35 @@
     gold: 500, tickLimit: 360, upgrades: true, theme: 'meadow', seed: 777001
   };
 
+  var WORKS_RECIPES=[
+    {id:'splitter',name:'Splitter',input:'plate',output:'face',sideOutput:'flange',time:3,cost:34},
+    {id:'stacker',name:'Stacker',input:'face',extraInput:'flange',output:'panel',time:4,cost:48},
+    {id:'painter',name:'Painter',input:'plate',output:'painted_plate',
+      paint:{plate:'painted_plate',garment:'painted_garment'},liquid:true,time:3,cost:42},
+    {id:'glassworks',name:'Glassworks',input:'quartz',output:'lens',time:4,cost:36}
+  ];
+  var WORKS_META={
+    face:{name:'Face',color:'#f0bc68',value:15},
+    flange:{name:'Flange',color:'#d28350',value:15},
+    panel:{name:'Stacked panel',color:'#efdf80',value:44},
+    painted_plate:{name:'Blue plate',color:'#45c7e9',value:45},
+    painted_garment:{name:'Blue garment',color:'#5c93f4',value:45},
+    quartz:{name:'Quartz',color:'#dde7f7',value:10},
+    lens:{name:'Lens',color:'#7feacd',value:49}
+  };
+  var WORK_ORDERS=[
+    {id:'dyehouse',name:'Dyehouse',recipes:['painter'],contracts:{ore:2,painted_plate:3},gold:158,tickLimit:95,
+      works:{tools:['pipe','power'],power:true,supplies:{pipe:{x:3,y:4},power:{x:4,y:4}},research:{painter:1}}},
+    {id:'splitworks',name:'Split and Stack',recipes:['splitter','stacker'],contracts:{panel:3},gold:160,tickLimit:80,
+      works:{tools:[]}},
+    {id:'canalworks',name:'Canal Haul',recipes:[],contracts:{ore:5},gold:48,tickLimit:48,
+      works:{tools:['haul']}},
+    {id:'overpass',name:'Upper Crossing',recipes:[],contracts:{ore:4,wool:4},gold:113,tickLimit:85,
+      works:{tools:['lift'],deck:true}},
+    {id:'expedition',name:'Quartz Expedition',recipes:['glassworks'],contracts:{ore:2,lens:3},gold:182,tickLimit:95,
+      works:{tools:['robot'],research:{robot:1,glassworks:1},expedition:{x:0,y:3,good:'quartz',dir:'E',every:4,cost:20,research:1,travel:5}}}
+  ];
+
   // ---------- cfg builder ----------
 
   var counter = 0;
@@ -383,6 +419,18 @@
       desc: def.desc || '',
       mastery: !!def.mastery
     };
+    return cfg;
+  }
+
+  function workCfg(index){
+    var order=WORK_ORDERS[index];
+    if(!order)return null;
+    var cfg=stageCfg(Object.assign({layout:order.id},order),'works');
+    cfg.goods=Object.assign({},GOODS);
+    Object.keys(WORKS_META).forEach(function(good){cfg.goods[good]=WORKS_META[good].value;});
+    cfg.recipes=WORKS_RECIPES.filter(function(recipe){return order.recipes.includes(recipe.id);});
+    cfg.works=Object.assign({stamps:true},order.works);
+    cfg.mechanics.undo=true;
     return cfg;
   }
 
@@ -488,7 +536,7 @@
     CONTENT_VERSION: CONTENT_VERSION,
     GOODS: GOODS,
     RECIPES: RECIPES,
-    GOOD_META: GOOD_META,
+    GOOD_META: Object.assign({},GOOD_META,WORKS_META),
     BELT_COST: BELT_COST,
     UPGRADE_COSTS: UPGRADE_COSTS,
     THEMES: THEMES,
@@ -502,6 +550,8 @@
     layoutToTerrain: layoutToTerrain,
     stageCfg: stageCfg,
     journeyCfg: journeyCfg,
+    WORK_ORDERS: WORK_ORDERS,
+    workCfg: workCfg,
     lessonCfg: lessonCfg,
     challengeCfg: challengeCfg,
     practiceCfg: practiceCfg,

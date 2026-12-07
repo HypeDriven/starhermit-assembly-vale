@@ -1,0 +1,20 @@
+# viewport 1280x900@1
+# Place each piece by touching its specific tile from the default selection.
+until 300 Engineering Orders
+touch Engineering Orders
+until 120 Canal Haul
+touch Canal Haul
+until 120 Run one tick (Space)
+touch Haul pad · 18 gold
+touch 444 213
+until 60 Gold: 30
+expect Tick: 1 / 48
+touch 780 213
+until 60 Gold: 12
+touch Belt (place) — 6g
+touch 836 213
+until 60 Gold: 6
+expect Tick: 3 / 48
+touch Auto-run (A)
+until 1800 Contracts complete
+expect Ticks used: 26 / 48

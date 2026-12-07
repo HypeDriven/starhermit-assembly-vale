@@ -1,6 +1,6 @@
 # Assembly Vale — Game Design Document (running spec)
 
-Assembly Vale is a single-player, turn-tick production puzzle: lay conveyor belts from a mine to the Exchange, drop refining machines on the line, and fill every contract before the tick limit. It is a StarHermit engine script game (engine 1.36.2, host API 1.21): one package that the StarHermit client plays natively and browsers play on the engine's web runtime. This document describes the shipped game as it behaves today. Anything not yet built is listed at the end under "Design intent not yet implemented".
+Assembly Vale is a single-player, turn-tick production puzzle: lay conveyor belts from a mine to the Exchange, drop refining machines on the line, and fill every contract before the tick limit. It is a StarHermit engine script game (engine 1.58.0, host API 1.58): one package that the StarHermit client plays natively and browsers play on the engine's web runtime. This document describes the shipped game as it behaves today. Anything not yet built is listed at the end under "Design intent not yet implemented".
 
 ## 1. Overview
 
@@ -11,7 +11,7 @@ Assembly Vale is a single-player, turn-tick production puzzle: lay conveyor belt
 | Players | 1; best scores in local progress and, signed in, the StarHermit `high-score` leaderboard |
 | Session | 2–6 minutes per round (120–360 ticks at 420 ms per auto-run tick, plus planning). A full Journey is 40 rounds. |
 | Platforms | The StarHermit client (Windows, Linux) natively; desktop and mobile browsers on the engine's web runtime; portrait and landscape |
-| Runtime | StarHermit engine script game: `native/main.ts` (TypeScript on the host API), pinned to `engine.version=1.55.0`, `engine.minor=55` |
+| Runtime | StarHermit engine script game: `native/main.ts` (TypeScript on the host API), pinned to `engine.version=1.58.0`, `engine.minor=58` |
 | Rendering | `starhermit:ui` screens (immediate mode) styled from `assets/ui-style.json`; the board is drawn by `native/board.ts` with `starhermit:canvas` (the cached terrain layer) and `starhermit:draw` (everything that moves), per the runtime's graphics tier (§8) |
 | Audio | Authored Opus one-shots (`sfx/`) on the runtime's mixer plus synthesized beds (valley air, factory hum, generative pad) on its Web Audio graph (§9) |
 | Persistence | The engine save (`starhermit:storage` `saves`: device + the account's cloud slot), the game's Sound toggle in the game settings (§12) |
@@ -35,7 +35,7 @@ File map:
 | `js/rng.js`, `js/rules.js`, `js/content.js` | Pure rules engine, RNG and content (UMD classic scripts; unchanged from the browser build). |
 | `js/store.js` | The save document (pure): migration, checksum, the old wrapped format, merge, `recordResult`, `starsFor`. |
 | `js/gfx.js` | Graphics look model (pure): what each quality tier draws, per-tier budgets. |
-| `assets/strings.json` | Locale tables for every game string in the nine locales (`strings.load`); account and leaderboard lines are the engine's `starhermit.*`. |
+| `assets/strings.json` | Locale tables for every game string in all 52 locales (`strings.load`); account and leaderboard lines are the engine's `starhermit.*`. |
 | `score-script.js` | StarHermit platform script (`server=`): range-checks a finished round's score and posts it to the `high-score` leaderboard. |
 | `tools/ui-style.css` → `assets/ui-style.json` | The class-based style sheet and its conversion (`npm run css`, `starhermit css`). |
 | `tools/package-web.mjs` | `npm run package`. |
@@ -47,11 +47,11 @@ File map:
 
 ## 2. Vision and design pillars
 
-**The clock is yours.** Nothing moves until the player runs a tick (Space) or switches on auto-run (A). Every build, rotate, removal and upgrade also costs exactly one tick, so planning and running share one currency. Rules in: pausing at any time, unlimited thinking, undo where the mode allows. Rules out: real-time timers, input windows, anything that punishes slow reading.
+**The clock is yours.** Nothing moves until the player runs a tick (Space) or switches on auto-run (A). Each single build, rotation, removal, or upgrade costs one tick. A stamp takes one tick per three pieces, rounded up. Rules in: pausing at any time, unlimited thinking, undo where the mode allows. Rules out: real-time timers, input windows, anything that punishes slow reading.
 
-**One line, then one machine.** The whole game is "goods ride belts the way the belt faces; a machine on the line turns one good into a better one". Rules in: four directions, one input and one output slot per machine, single-good contracts. Rules out: splitters, mergers, multi-input recipes, inventories, research trees.
+**Make a line you can read.** Conveyors follow their facing. Machine housings show input and output slots, processing progress, and blocked outputs. Engineering Orders add splitters, multi-input recipes, marked goods, utility lines, and two decks.
 
-**Gold is the only resource and it flows both ways.** Every sale pays gold immediately, gold buys the next building, leftover gold counts toward score when you win. Rules in: refunds on removal (half), cost scaling by stage. Rules out: energy, cooldowns, second currencies, cosmetic purchases.
+**Gold flows both ways.** Sales fund construction, half a building's cost is refunded on removal, and spare gold adds to the final score. Engineering Orders unlock equipment with completed contract lines. Pipes and power spurs route operating supplies to machines.
 
 **Inspectable and repeatable.** The same stage with the same command list always produces the same state hash. Seeds are visible in content, daily seeds derive from the UTC date, and the hint system uses the same legality functions the player does. Rules out: hidden multipliers, luck in resolution, hints that know things the rules do not expose.
 
@@ -63,7 +63,7 @@ Target player: someone who likes tidy logistics puzzles and short rounds — the
 
 First 60 seconds (as taught by the UI: the title → Journey → `startRound` in `native/game.ts`):
 
-1. The title shows a one-paragraph rule summary, the key art, and seven mode buttons; **Play** or **Journey** is one tap away.
+1. The title shows a one-paragraph rule summary, the key art, and mode buttons; **Play** or **Journey** is one tap away.
 2. Journey stage 1 "First Ford" opens with the Belt tool already selected (`startRound` sets `tool = 'belt'`), the selection on the ore mine, the contract row "Contract Ore: 0 / 5", and the status line "Round started. Pick a tool and build toward the Exchange."
 3. The footer hint (`hintText`) names a concrete cell: "Hint: place a belt at (2, 1) to carry goods onward." Pressing H selects that cell.
 4. New buildings face the Exchange along the longer axis (`preferredDir`), so a first line usually points somewhere useful without touching Rotate.
@@ -102,7 +102,7 @@ All rules live in `js/rules.js`; the UI never mutates state except through `appl
 
 Costs: belt 6; Smelter 40, Press 60, Sawmill 35, Workshop 55, Loom 35, Tailor 55 (`content.js RECIPES`), all multiplied by `cfg.costScale` (always 1 today). Refused commands return `{ok:false, reason}` and never change state (asserted by `tests/rules.test.mjs`). Note that build commands advance `tick` but do not run the simulation.
 
-### Tick resolution (`stepSimulation`, strict order)
+### Classic tick resolution (`stepSimulation`, strict order)
 
 1. **Machines push out.** In row-major scan, a machine with an `outBuf` hands it to the cell it faces: sold at the sink, moved onto an empty belt/source, or into an empty machine `inBuf`. Each target accepts one item per tick (`claimed`).
 2. **Belts advance.** Every belt/source carrying a good tries to move it one cell in its facing; the list is rescanned to a fixpoint so a whole chain moves in one tick. Facing off the board spoils the good; facing meadow, rock, water or a full cell stalls it.
@@ -155,7 +155,7 @@ Daily generation: `tier = dayNumber % 3` picks a recipe set (2, 3 or all 6 recip
 
 Content validation: `validateStage` checks that every contract good has an on-map raw source, every recipe in its chain is allowed, and the purse covers one chain plus four belts. `tests/rules.test.mjs` runs it over every Journey, Challenge, Practice and Score Chase definition.
 
-Progress and unlocks: nothing is locked; stars, best scores and lesson ticks are the progression signals. Title footer shows rounds, wins and best score.
+Journey stars, best scores, and lesson completions mark progress. Engineering Orders also unlock equipment during the round. The title footer shows rounds, wins, and best score.
 
 ## 6. Controls and interaction
 
@@ -195,9 +195,9 @@ title ─┬─ mode-select ─┬─ journey-select ──┐
                                                                        └─ title
 ```
 
-**Settings** (the title footer, the play header, Pause) opens the runtime's Options menu (`openMenu`): sound volumes, mute and voice limit, graphics level and frame-rate limit, language, controls, accessibility (interface and text size, high contrast, reduced motion) and the account. It replaced the browser build's Settings / Graphics screen and its Sound, frame-rate, Language and Report a problem panel.
+**Settings** (the title footer, the play header, Pause) opens the runtime's Options menu (`openMenu`): sound volumes, mute and voice limit, Auto or Custom graphics and a frame-rate limit, language, controls, accessibility (interface and text size, high contrast, reduced motion) and the account. It replaced the browser build's Settings / Graphics screen and its Sound, frame-rate, Language and Report a problem panel.
 
-Screens: the title (name, rules paragraph, key art, seven mode buttons, footer with stats, the account line and the fair-play note, Settings and Sign in or Invite); Choose a mode; Journey (40 stages, `*` marks mastery, best scores); Lessons (`✓` when done); Challenges and Practice (buttons and a description list); How to play (rules list, the live keys line, the help illustration); Paused (Resume, Restart round, How to play, Sound on/off, Settings, Leave round); Results (score breakdown, the leaderboard line when signed in, the ledger illustration, Play again, Next stage in the Journey, Choose a mode, Title); Play.
+Screens: the title (name, rules paragraph, key art, mode buttons, footer with stats, the account line and the fair-play note, Settings and Sign in or Invite); Choose a mode; Journey (40 stages, `*` marks mastery, best scores); Lessons (`✓` when done); Challenges and Practice (buttons and a description list); How to play (rules list, the live keys line, the help illustration); Paused (Resume, Restart round, How to play, Sound on/off, Settings, Leave round); Results (score breakdown, the leaderboard line when signed in, the ledger illustration, Play again, Next stage in the Journey, Choose a mode, Title); Play.
 
 The UI is immediate mode: every frame rebuilds from state, so a language change, a rebinding or a cloud-save merge shows at once with the round untouched. A changed screen starts scrolled to the top. Each page is a scroll area inside the safe area.
 
@@ -243,7 +243,7 @@ Visual assets the design calls for (all in `assets/`, generated with FLUX.2 klei
 - `help-line.webp` — Help-screen diagram-style shot of mine → belts → smelter → Exchange.
 - `coverart.png` — 1200×675 store cover cropped from the key art with the title set in DejaVu Sans Bold.
 
-**Graphics levels.** The runtime owns Auto and the graphics level (Options › Graphics: ten levels in four tiers, a frame-rate limit, render scale, adaptive resolution). The board takes its look from the frame's tier (`frame().quality`: low, balanced, high, ultra) through `js/gfx.js`, one row per tier (the browser build's four presets):
+**Graphics levels.** Options › Graphics offers Auto and Custom, a frame-rate limit, render scale, and adaptive resolution. Auto selects a level from the engine’s ten-level ladder. Custom starts from Auto and lets the player reduce individual engine effects. The board takes its look from the frame's tier (`frame().quality`: low, balanced, high, ultra) through `js/gfx.js`, one row per tier (the browser build's four presets):
 
 | Tier | Shadows | Surface detail | Glow | Grade + clouds | Particles | Animation |
 |---|---|---|---|---|---|---|
@@ -252,9 +252,9 @@ Visual assets the design calls for (all in `assets/`, generated with FLUX.2 klei
 | High | medium (soft) | detailed | on | on | high | animated |
 | Ultra | high (softer) | detailed | on | on | high | animated |
 
-Per-tier budgets (`BUDGETS`): the terrain layer's pixel-ratio cap (1 / 1.5 / 2 / 2), grass tufts per tile (0 / 5 / 9 / 16) and flower chance (0 / 25 / 35 / 60 %), the particle cap (48 / 120 / 320 / 640) and per-event count (×0.5 / 0.75 / 1 / 1.5), cloud shadows (0 / 2 / 3 / 4) and glow sprites (0 / 24 / 64 / 160). Within a tier the particle cap and burst grow with the level's speed over the tier's first level (`levelSettings().teraflops`), at most twice. Reduced motion (the runtime's accessibility setting) turns animation and particles off.
+Per-tier budgets (`BUDGETS`): the terrain layer's pixel-ratio cap (1 / 1.5 / 2 / 2), grass tufts per tile (0 / 5 / 9 / 16) and flower chance (0 / 25 / 35 / 60 %), the particle cap (48 / 120 / 320 / 640) and per-event count (×0.5 / 0.75 / 1 / 1.5), cloud shadows (0 / 2 / 3 / 4) and glow sprites (0 / 24 / 64 / 160). Within a tier the particle cap and burst grow with the level's speed over the tier's first level (`levelSettings().particles`), at most twice. Reduced motion (the runtime's accessibility setting) turns animation and particles off.
 
-**How the board draws.** The terrain (checker tiles, light falloff, tufts, flowers, rocks, water) is painted once per stage, tier and size into an `OffscreenCanvas` and drawn as one image (repainted once a new window size has held for 0.2 s). Everything else is drawn each frame with `starhermit:draw` rectangles, lines, text and pre-painted sprites (shaded goods per colour, a disc, a radial glow, two pre-blurred shadow squares, a cloud, the bevel gradient), in the browser build's logical units scaled to the board's rectangle, so proportions and line widths match the old canvas. Differences from the browser build: glows blend normally (the overlay has no additive mode), soft shadows are pre-blurred sprites rather than `shadowBlur`, and the terrain's CSS `filter: saturate() contrast()` lift is gone (engine canvases have no `filter`).
+**How the board draws.** The terrain (checker tiles, light falloff, tufts, flowers, rocks, water) is painted once per stage, tier and size into an `OffscreenCanvas` and drawn as one image (repainted once a new window size has held for 0.2 s). Its backing image uses the stricter of the game’s terrain caps and the engine level’s pixel-ratio and texture-size limits. Everything else is drawn each frame with `starhermit:draw` rectangles, lines, text and pre-painted sprites (shaded goods per colour, a disc, a radial glow, two pre-blurred shadow squares, a cloud, the bevel gradient), in the browser build's logical units scaled to the board's rectangle, so proportions and line widths match the old canvas. Differences from the browser build: glows blend normally (the overlay has no additive mode), soft shadows are pre-blurred sprites rather than `shadowBlur`, and the terrain's CSS `filter: saturate() contrast()` lift is gone (engine canvases have no `filter`).
 
 ## 9. Audio direction
 
@@ -330,7 +330,7 @@ Not used: matchmaking, session invites, chat, replays, server achievements, per-
 - **Frame**: `onUpdate` runs auto-run, the audio pad and the UI build; the board draws inside its widget's draw callback; `onRender` draws the page background. Nothing sizes at load: `frame()` is 0×0 before the first frame.
 - **Performance**: the static terrain is a cached canvas; the moving board is about 2,500 overlay items at most on the largest boards; canvas work happens only on a new stage, tier or window size.
 - **Resilience**: a clip that fails stays silent (and reloads if the mixer lost it); a missing image leaves its box's colour; storage errors keep the session going; hiding the window pauses the round.
-- **Engine requirements**: `engine.minor=55` (host API 1.55: levels, styled boxes, the UI's CSS model, foreign saves and legacy settings).
+- **Engine requirements**: `engine.minor=58` (host API 1.58, includes 1.56: levels, styled boxes, the UI's CSS model, foreign saves and legacy settings).
 
 ## 14. Testing and acceptance criteria
 
@@ -339,7 +339,7 @@ Not used: matchmaking, session invites, chat, replays, server achievements, per-
 - `tests/rules.test.mjs` (10 checks): every stage validates; configs build; determinism and hashing; tick resolution order; scoring; terminal states; undo; hints.
 - `tests/gfx.test.mjs`: every runtime tier has a look, budgets grow from Low to Ultra and within a tier (at most twice), reduced motion.
 - `tests/progress.test.mjs`: engine save data round trip; the browser build's wrapped cloud save migrating (and a corrupt one refused); conflict merges; recording a finished First Ford round (score 400, stars, daily, Score Chase).
-- `tests/i18n.test.mjs`: every id the client uses has a text in all nine locales with placeholders intact; all tables hold the same ids; tag picking.
+- `tests/i18n.test.mjs`: every id the client uses has a text in all 52 locales with placeholders intact; all tables hold the same ids; tag picking.
 - `tests/native.mjs`: the web index matches the files (`npm run package` ran after the last change); `starhermit check .` passes with no warning; every `tests/native/*.play` script passes as a signed-out offscreen run driving the real UI:
   - `full-round.play` — Journey → First Ford, six belts by keyboard, auto-run to "Contracts complete", Score 400, Next stage.
   - `actions.play` — a refused click on the Exchange, tool keys and buttons, build, Undo, Space, Hint, Pause/Resume (Escape, P), the Sound toggle, How to play and back, Leave round.
@@ -353,7 +353,7 @@ QA bar as checkable statements:
 - A new player sees rules on the title, a lesson track, a preselected tool, a concrete hint and an explained refusal within the first round.
 - Every implemented feature is reachable by visible buttons; nothing requires a console or URL parameter.
 - Zero console errors or warnings natively and in the browser check.
-- No text or control is clipped at desktop, 390×844 portrait or landscape phones: all content is in normal flow and the page scrolls.
+- No text or control is clipped at desktop, 390×844 portrait or landscape phone sizes. At 390×844, the tick and auto-run controls sit above the board. The page scrolls to reach the remaining panels and controls.
 
 ## 15. Asset inventory
 
@@ -372,7 +372,6 @@ QA bar as checkable statements:
 ## 16. Known limitations
 
 - Lesson `steps` in `content.js` are authored but only the lesson paragraph is shown; steps are not tracked, and a lesson counts as done when its contracts are met.
-- Journey stars are computed and saved (`journeyStars`) but never displayed; the Journey list shows best score only.
 - The browser build's unused settings (captions, sim speed, large text, colour palette, left-handed, confirm builds, board mirror) have no UI and are not ported; sound, graphics, text size, contrast and reduced motion are the runtime's.
 - The board has no per-cell accessibility nodes; a screen-reader user navigates by the status line and the "Selected:" row.
 - The daily date comes from the device clock (UTC), so players near midnight UTC on a skewed clock can see a different day than others.
@@ -385,7 +384,19 @@ QA bar as checkable statements:
 - Separate StarHermit leaderboards for Daily and Score Chase (entries carry ruleset version, seed, score components, tick count) and a small achievement set (first win, first upgrade, all lessons, a mastery stage, 100 goods sold) (ties: won before lost, higher score, fewer refusals, shorter round).
 - Daily date from `/api/v1/time` with round-trip offset.
 - Lesson step tracking driven by rules events, with the current step highlighted in the info panel.
-- Star display on the Journey list and a `star` sound on the results screen.
+
+## Engineering Orders
+
+Five authored rounds introduce research, split and stacked assemblies, utility lines, haul pads, two decks, and a material expedition. The rounds can be replayed in any order. Each completed contract line adds one research point. The progress bar shows the requirement for the next equipment unlock.
+
+- A splitter sends the face forward and the flange to its right. A stacker accepts the two parts in either arrival order and produces a stacked panel.
+- A Painter uses water and turns plates and garments blue. The finished variant counts toward its own contract. A pipe reaches the water intake through a continuous run, and a power spur reaches the generator the same way. A connected utility tile supplies an adjacent machine or the machine above it.
+- A haul pad sends cargo to the next pad two to six spaces ahead. A robot porter moves one item across a two-square gap. Each trip takes two simulation ticks, and a full landing cell holds the shipment.
+- A lift sends a good one square forward onto the other deck. Two routes can occupy the same board coordinate on different decks. Ground infrastructure supplies machinery on either deck at that coordinate.
+- Copy a rectangle on the active deck to save up to 24 pieces to the player's stamp library. A stamp preserves facing and machine levels, spends the pieces' full gold cost, and commits only if every piece fits and the whole placement is affordable. The library keeps up to 12 selectable stamps across rounds and devices.
+- After the expedition unlocks, sending it costs 20 gold and one build tick. Its team returns after five simulation ticks and supplies quartz at the landing pad. Glassworks turn quartz into lenses.
+
+The board marks jammed outputs, disconnected utilities, and progress inside the housing. Inspect a cell for the exact stage of processing. Won rounds show stars on the result screen, and Journey and Engineering Orders retain their best stars in their pickers.
 
 <!-- regional-localization:start -->
 
@@ -395,12 +406,12 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.58.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.58.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 Browser rendering uses the engine's asynchronous pipeline creation so newly encountered materials do not stall the page. Native play retains the engine's synchronous pipeline behavior.
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+The 1.56 startup benchmark caps known slow mobile GPUs at their measured throughput limits. Auto uses WebGPU timing when available and keeps its scale when lowering it would do little to help missed frames.

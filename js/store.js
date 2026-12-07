@@ -10,10 +10,11 @@
  * runtime's Options hold sound, graphics and motion, and only the progress is
  * saved. UMD: globalThis.AVStore (loadClassic) and Node (require). */
 (function (root, factory) {
-  var api = factory();
+  var Works = (typeof module === "object" && module.exports) ? require("./works.js") : root.AVWorks;
+  var api = factory(Works);
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.AVStore = api;
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function (Works) {
   'use strict';
 
   var SAVE_VERSION = 1;
@@ -40,7 +41,9 @@
       tutorialDone: {},        // lessonId -> true
       journeyStars: {},        // levelId -> 0..3
       journeyBest: {},         // levelId -> score
-      challengeBest: {},       // challengeId -> score
+      challengeBest: {},
+      worksStars: {},
+      stamps: {},       // challengeId -> score
       dailiesDone: {},         // dateStr -> score
       scoreChaseBest: 0,
       achievements: {},        // key -> unlockedAtMs
@@ -66,9 +69,18 @@
     doc.settings = Object.assign({}, DEFAULT_SETTINGS, isObj(doc.settings) ? doc.settings : {});
     doc.progress = Object.assign(defaultProgress(), isObj(doc.progress) ? doc.progress : {});
     doc.progress.stats = Object.assign(defaultProgress().stats, isObj(doc.progress.stats) ? doc.progress.stats : {});
-    ['tutorialDone', 'journeyStars', 'journeyBest', 'challengeBest', 'dailiesDone', 'achievements'].forEach(function (k) {
+    ['tutorialDone', 'journeyStars', 'journeyBest', 'challengeBest', 'worksStars', 'dailiesDone', 'achievements'].forEach(function (k) {
       if (!isObj(doc.progress[k])) doc.progress[k] = {};
     });
+    var stamps={};
+    if(isObj(doc.progress.stamps))Object.keys(doc.progress.stamps).forEach(function(id){
+      if(!/^s-[a-z0-9]+$/.test(id))return;
+      var row=doc.progress.stamps[id];
+      if(!isObj(row)||!Number.isFinite(row.updated))return;
+      var pieces=row.deleted?null:Works.cleanStamp(row.pieces);
+      if(row.deleted||pieces)stamps[id]={updated:row.updated,deleted:!!row.deleted,...(pieces?{pieces:pieces}:{})};
+    });
+    doc.progress.stamps=stamps;
     return doc;
   }
 
@@ -123,8 +135,12 @@
       for (k in b) m[k] = k in m ? better(m[k], b[k]) : b[k];
       return m;
     }
-    ['tutorialDone', 'journeyStars', 'journeyBest', 'challengeBest', 'dailiesDone', 'stats'].forEach(function (k) {
+    ['tutorialDone', 'journeyStars', 'journeyBest', 'challengeBest','worksStars', 'dailiesDone', 'stats'].forEach(function (k) {
       out.progress[k] = mergeMap(rp[k] || {}, lp[k] || {});
+    });
+    Object.keys(rp.stamps).forEach(function(id){
+      var remote=rp.stamps[id],local=out.progress.stamps[id];
+      if(!local||remote.updated>local.updated||remote.updated===local.updated&&remote.deleted)out.progress.stamps[id]=remote;
     });
     var ach = {}, key;
     for (key in rp.achievements) ach[key] = rp.achievements[key];
@@ -157,6 +173,8 @@
     if (kind === 'journey') {
       if (!prog.journeyBest[id] || total > prog.journeyBest[id]) prog.journeyBest[id] = total;
       if (won) prog.journeyStars[id] = Math.max(prog.journeyStars[id] || 0, starsFor(state));
+    } else if(kind==='works'&&won){
+      prog.worksStars[id]=Math.max(prog.worksStars[id]||0,starsFor(state));
     } else if (kind === 'challenge') {
       if (!prog.challengeBest[id] || total > prog.challengeBest[id]) prog.challengeBest[id] = total;
     } else if (kind === 'daily') {
@@ -170,12 +188,28 @@
     return prog;
   }
 
+  function stamps(prog){
+    return Object.entries(prog.stamps).filter(function(entry){return !entry[1].deleted;})
+      .sort(function(a,b){return b[1].updated-a[1].updated||a[0].localeCompare(b[0]);}).slice(0,12);
+  }
+  function saveStamp(prog,value,now){
+    var pieces=Works.cleanStamp(value);
+    if(!pieces)return null;
+    var id='s-'+checksum(JSON.stringify(pieces));
+    if(!prog.stamps[id]&&stamps(prog).length>=12)return null;
+    prog.stamps[id]={updated:now,deleted:false,pieces:pieces};
+    return id;
+  }
+  function deleteStamp(prog,id,now){
+    if(prog.stamps[id])prog.stamps[id]={updated:now,deleted:true};
+  }
+
   return {
     SAVE_VERSION: SAVE_VERSION,
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
     defaultProgress: defaultProgress,
     fresh: fresh, migrate: migrate, fromData: fromData, toData: toData,
     checksum: checksum, loadRaw: loadRaw, wrap: wrap, mergeDocs: mergeDocs,
-    starsFor: starsFor, recordResult: recordResult
+    starsFor: starsFor, recordResult: recordResult, stamps: stamps, saveStamp: saveStamp, deleteStamp: deleteStamp
   };
 });

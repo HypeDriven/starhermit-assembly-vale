@@ -11,6 +11,8 @@
 import type { JsonValue } from "starhermit:engine";
 import { saves, settings } from "starhermit:storage";
 import { loadClassic } from "starhermit:script";
+import { type Piece } from "./rules.js";
+import "./rules.js";
 import { setMuted } from "./audio.js";
 
 loadClassic("js/store.js");
@@ -18,6 +20,8 @@ loadClassic("js/store.js");
 export interface Progress {
   tutorialDone: Record<string, boolean>;
   journeyStars: Record<string, number>;
+  worksStars: Record<string, number>;
+  stamps: Record<string, { updated: number; deleted: boolean; pieces?: Piece[] }>;
   journeyBest: Record<string, number>;
   challengeBest: Record<string, number>;
   dailiesDone: Record<string, number>;
@@ -33,6 +37,10 @@ interface StoreApi {
   toData(doc: Doc): unknown;
   loadRaw(text: string | null): Doc | null;
   mergeDocs(remote: unknown, local: unknown): Doc;
+  starsFor(state: unknown): number;
+  stamps(prog: Progress): [string, { pieces: Piece[] }][];
+  saveStamp(prog: Progress, pieces: Piece[], at: number): string | null;
+  deleteStamp(prog: Progress, id: string, at: number): void;
   recordResult(prog: Progress, state: unknown, kind: string, day: string): Progress;
 }
 export const Store = (globalThis as unknown as { AVStore: StoreApi }).AVStore;

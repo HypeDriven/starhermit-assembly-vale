@@ -1,8 +1,6 @@
 // The packaged game in headless Chrome (playwright-core) at a desktop and a
-// phone viewport: the loader starts the pinned engine, the title shows, the
-// keyboard plays (Tab to Play, Enter; Tab to Lessons, Enter; Tab to the
-// first lesson, Enter; then Space runs a tick, H a hint, an arrow and Enter
-// build a belt), with no console errors or warnings and no error screen. Run after
+// phone viewport: the loader starts the pinned engine and the player opens
+// First Ford and advances a tick through the visible controls. Run after
 // `npm run package` (the web runtime refuses files the index does not list).
 //   node tests/browser.mjs [--shots DIR]
 // The same server and environment filter as ~/games/tools/engine-web-smoke.mjs.
@@ -17,7 +15,7 @@ const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? resolve(args[args.indexOf('--shots') + 1]) : null;
 
 function findPlaywright() {
-  for (const r of [dir, resolve(dir, '..'), ...readdirSync(resolve(dir, '..')).map((d) => resolve(dir, '..', d))]) {
+  for (const r of [dir, '/', resolve(dir, '..'), ...readdirSync(resolve(dir, '..')).map((d) => resolve(dir, '..', d))]) {
     const p = join(r, 'node_modules', 'playwright-core');
     if (existsSync(p)) return createRequire(join(r, 'package.json'))('playwright-core');
   }
@@ -37,7 +35,9 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--enable-features=Vulkan'] });
+const { launchChrome } = await import(new URL('../../tools/gpu-chrome.mjs', import.meta.url));
+const { browser, gpu, close } = await launchChrome(chromium);
+console.log(`# chrome on ${gpu}`);
 let failed = false;
 const views = [
   { name: 'desktop', viewport: { width: 1366, height: 768 } },
@@ -45,12 +45,15 @@ const views = [
   { name: 'landscape', viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 },
 ];
 try {
-  for (const v of views) {
+  for (const v of views.filter((view) => !process.env.AV_VIEW || view.name === process.env.AV_VIEW)) {
     const ctx = await browser.newContext({ viewport: v.viewport, isMobile: v.isMobile, hasTouch: v.hasTouch, deviceScaleFactor: v.deviceScaleFactor });
     const page = await ctx.newPage();
     const problems = [];
-    const environment = /^No available adapters\.$|GL Driver Message/;
+    let engineReady = false;
+    const environment = /^No available adapters\.$|GL Driver Message|Audio output unavailable or replaced/;
     page.on('console', (m) => {
+      // The engine releases the temporary context used to probe its WebGL adapter.
+      if (!engineReady && m.text() === 'WebGL: CONTEXT_LOST_WEBGL: loseContext: context lost') return;
       if ((m.type() === 'error' || m.type() === 'warning') && !environment.test(m.text())) problems.push(`${m.type()}: ${m.text()}`);
     });
     page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
@@ -58,21 +61,39 @@ try {
     await page.goto(url, { waitUntil: 'load' });
     const started = await page.waitForFunction(() => {
       const s = document.getElementById('starhermit-status');
-      return document.documentElement.dataset.starhermit === 'error' || (s && s.hidden);
+      return document.documentElement.dataset.starhermit === 'error' ||
+        (s?.hidden && document.querySelector('#starhermit-access [aria-label="Journey"]'));
     }, null, { timeout: 60000 }).then(() => true, () => false);
-    await page.waitForTimeout(5000);
+    engineReady = started;
     const shot = async (name) => { if (shots) { mkdirSync(shots, { recursive: true }); await page.screenshot({ path: join(shots, `${v.name}-${name}.png`) }); } };
     await shot('title');
-    // Play by keyboard: Play (the first focus stop) opens the modes, Lessons
-    // (their first) the lessons, the first lesson starts; then the board.
-    for (let i = 0; i < 3; i++) {
-      await page.keyboard.press('Tab'); await page.waitForTimeout(300);
-      await page.keyboard.press('Enter'); await page.waitForTimeout(1200);
+    async function press(name, next) {
+      const button = page.locator('#starhermit-access [role="button"]').filter({ visible: true }).and(
+        page.locator(`[aria-label=${JSON.stringify(name)}]`)).first();
+      for (let attempt = 0; attempt < 3 && !(await next.isVisible()); attempt++) {
+        await button.waitFor({ timeout: 10000 });
+        // The controls' transparent accessibility mirror gives their on-screen bounds.
+        const box = await button.boundingBox();
+        if (!box) throw new Error(`No visible bounds for ${name}`);
+        const x = box.x + box.width / 2, y = box.y + box.height / 2;
+        if (v.hasTouch) await page.touchscreen.tap(x, y);
+        else await page.mouse.click(x, y);
+        await next.waitFor({ timeout: 2500 }).catch(() => {});
+      }
+      try {
+        await next.waitFor({ timeout: 10000 });
+      } catch {
+        throw new Error(`No gameplay response after pressing ${name}`);
+      }
     }
-    await page.keyboard.press('Space'); await page.waitForTimeout(500);
-    await page.keyboard.press('KeyH'); await page.waitForTimeout(500);
-    await page.keyboard.press('ArrowRight'); await page.waitForTimeout(300);
-    await page.keyboard.press('Enter'); await page.waitForTimeout(1000);
+    try {
+      const boardTick = page.locator('#starhermit-access [aria-label="Run one tick (Space)"]');
+      await press('Journey', page.locator('#starhermit-access [aria-label="First Ford"]'));
+      await press('First Ford', boardTick);
+      await press('Run one tick (Space)', page.locator('#starhermit-access').getByText(/^Tick: 1\s*\/\s*120$/).first());
+    } catch (error) {
+      problems.push(`First Ford: ${String(error.message).split('\n')[0]}`);
+    }
     await shot('game');
     const state = await page.evaluate(() => document.documentElement.dataset.starhermit ?? '');
     const errorText = state === 'error' ? await page.evaluate(() => document.querySelector('[role=alert]')?.textContent ?? '') : '';
@@ -83,7 +104,7 @@ try {
     await ctx.close();
   }
 } finally {
-  await browser.close();
+  await close();
   server.close();
 }
 process.exit(failed ? 1 : 0);

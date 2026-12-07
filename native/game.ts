@@ -5,7 +5,7 @@
 // (screens.ts) read this state each frame and call the actions; the board
 // renderer (board.ts) hears every change.
 import { announce } from "starhermit:ui";
-import { Content, Rules, type Cell, type Cfg, type Dir, type Recipe, type Result, type RulesEvent, type State } from "./rules.js";
+import { Content, Rules, type Cell, type Cfg, type Dir, type Recipe, type Result, type RulesEvent, type State, type BuildKind, type Layer } from "./rules.js";
 export { Content, Rules };
 import { T } from "./i18n.js";
 import * as board from "./board.js";
@@ -15,8 +15,12 @@ import { signedIn, submitScore } from "./online.js";
 
 // -- Session state ----------------------------------------------------------------
 export type Screen = "title" | "mode-select" | "journey-select" | "lesson-select" | "challenge-select"
-  | "practice-select" | "help" | "paused" | "results" | "play";
-export type Tool = "belt" | "machine" | "rotate" | "remove" | "upgrade";
+  | "practice-select" | "works-select" | "help" | "paused" | "results" | "play";
+export type Tool = BuildKind | "rotate" | "remove" | "upgrade" | "copy" | "stamp" | "remove-pipe" | "remove-power";
+export let layer: Layer = 0;
+export let facing: Dir | null = null;
+export let copyStart: {x:number;y:number} | null = null;
+export let stampId: string | null = null;
 export let screen: Screen = "title";
 export let tool: Tool | null = null;
 export let recipeChoice: string | null = null;
@@ -65,6 +69,7 @@ export function stageName(): string {
     case "learn": { const l = currentLesson(); return T("stage.lesson", { name: l ? T(`lesson.${l.id}`) : "" }); }
     case "daily": return T("stage.daily", { date: todayStr() });
     case "challenge": return c.challengeId && Content.CHALLENGES.some((x) => x.id === c.challengeId) ? T(`ch.${c.challengeId}`) : T("stage.challenge");
+    case "works": return T(`work.${c.id}`);
     case "practice": return c.practiceDifficulty && Content.PRACTICE[c.practiceDifficulty] ? T(`pr.${c.practiceDifficulty}`) : T("stage.practice");
     case "score-chase": case "score": return T("m.score");
     default: return c.name ?? "";
@@ -73,16 +78,29 @@ export function stageName(): string {
 export function describeCell(x: number, y: number): string {
   const st = state;
   if (!st || !Rules.inBounds(st.cfg, x, y)) return "—";
-  const cell = st.grid[y]![x];
+  const cell=Rules.cellAt(st,x,y,layer);
   const where = `(${x + 1}, ${y + 1}) `;
-  if (!cell) return where + T("cell.empty");
+  const network=st.cfg.works?.supplies;
+  const inlet=layer===0&&(["pipe","power"] as const).find(id=>network?.[id]?.x===x&&network?.[id]?.y===y);
+  if(inlet)return where+T(`cell.${inlet}Source`);
+  if(!cell&&layer===0&&st.expedition&&st.cfg.works?.expedition?.x===x&&st.cfg.works.expedition.y===y)return where+T("cell.expedition");
+  const utility=layer===0&&(["pipe","power"] as const).filter(id=>st.utility?.[id][x+","+y]).map(id=>T(`tn.${id}`).concat(" ",T(Rules.networkState(st,id).has(x+","+y)?"status.connected":"status.disconnected")));
+  const withUtilities=(result:string)=>result+(utility&&utility.length?" · "+utility.join(" · "):"");
+  if (!cell) return withUtilities(where + T("cell.empty"));
   switch (cell.k) {
     case "rock": return where + T("cell.rock");
     case "water": return where + T("cell.water");
     case "sink": return where + T("cell.sink");
     case "source": return where + T("cell.source", { good: goodName(cell.item!), dir: dirName(cell.dir!) });
-    case "belt": return where + T("cell.belt", { dir: dirName(cell.dir!) }) + (cell.itemRef ? T("cell.carrying", { good: goodName(cell.itemRef.t) }) : "");
-    case "machine": return where + T("cell.machine", { name: recipeName(Rules.recipeById(st.cfg, cell.recipe)), level: cell.level ?? 1, dir: dirName(cell.dir!) });
+    case "belt": return withUtilities(where + T("cell.belt", { dir: dirName(cell.dir!) }) + (cell.itemRef ? T("cell.carrying", { good: goodName(cell.itemRef.t) }) : ""));
+    case "machine": {
+      const state=Rules.machineStatus(st,x,y,layer);
+      const contents=[cell.inBuf,cell.extraBuf,cell.outBuf,cell.sideBuf].filter(Boolean).map(it=>goodName(it!.t));
+      const machine=where+T("cell.machine",{name:recipeName(Rules.recipeById(st.cfg,cell.recipe)),level:cell.level??1,dir:dirName(cell.dir!)});
+      return withUtilities(machine+(state?" · "+T(`status.${state.reason}`)+" "+state.progress+"/"+state.time:"")+(contents.length?" · "+contents.join(" + "):""));
+    }
+    case "haul": case "lift": case "robot":
+      return where+T(`tn.${cell.k}`)+" · "+dirName(cell.dir!)+(cell.itemRef?T("cell.carrying",{good:goodName(cell.itemRef.t)}):"")+(cell.eta!=null?" · "+T("status.transit",{n:cell.eta}):"");
     default: return where + String((cell as Cell).k);
   }
 }
@@ -130,7 +148,7 @@ export function startRound(cfg: Cfg, k: string): void {
   sessionCfg = cfg;
   state = Rules.createGame(cfg);
   history = [];
-  tool = "belt";
+  tool = "belt"; layer=0; facing=null; copyStart=null; stampId=null;
   recipeChoice = cfg.allowedRecipes?.[0] ?? null;
   journeyIndex = k === "journey" ? Content.JOURNEY.findIndex((j) => j.id === cfg.id) : -1;
   const src = cfg.sources?.[0];
@@ -139,13 +157,14 @@ export function startRound(cfg: Cfg, k: string): void {
     const p = progress();
     if (!p.tutorialDone[cfg.lesson.id]) { p.tutorialDone[cfg.lesson.id] = false; persist(); }
   }
-  board.reset(state);
+  board.setLayer(0);board.reset(state);
   setStatus(msg("st.started"));
   startAudio();
   setScreen("play");
 }
 
 export function restart(): void { if (sessionCfg) startRound(sessionCfg, sessionCfg.kind); }
+export function startWork(i:number): void { startRound(Content.workCfg(i),"works"); }
 export function startDaily(): void { startRound(Content.dailyConfig(todayStr()), "daily"); }
 export function startScoreChase(): void { startRound(Content.scoreChaseCfg(null), "score-chase"); }
 export function startJourney(i: number): void { startRound(Content.journeyCfg(i), "journey"); }
@@ -156,7 +175,7 @@ export function startPractice(diff: string): void { startRound(Content.practiceC
 // -- Tools and selection --------------------------------------------------------------
 export function setTool(id: Tool): void {
   if (!state) return;
-  tool = id;
+  tool = id; copyStart=null;
   sfx("tool");
   setStatus(() => T("st.tool", { tool: T(`tn.${id}`) }));
 }
@@ -180,17 +199,49 @@ function preferredDir(x: number, y: number): Dir {
   return dy >= 0 ? "S" : "N";
 }
 
+export function setLayer(value:Layer):void {
+  if(!state?.upper&&value===1)return;
+  layer=value;copyStart=null;
+  board.setLayer(value);
+  setStatus(()=>describeCell(selected.x,selected.y));
+}
+export function setFacing(value:Dir|null):void { facing=value; }
+export function selectStamp(id:string):void { stampId=id;setTool("stamp"); }
+export function removeStamp(id:string):void {
+  Store.deleteStamp(progress(),id,Date.now());persist();
+  if(stampId===id){stampId=null;setTool("belt");}
+}
+
+export function launchExpedition():void {
+  if(state&&!state.terminal)commit(Rules.applyCommand(state,{type:"expedition",atMs:Date.now()}));
+}
+
 export function applyToolAt(x: number, y: number): void {
   if (!state || state.terminal) return;
   if (!tool) { setStatus(msg("st.pickTool")); return; }
-  if (tool === "belt") place(x, y, "belt", null);
-  else if (tool === "machine") {
-    if (!recipeChoice) { setStatus(msg("st.pickMachine")); return; }
-    place(x, y, "machine", recipeChoice);
-  } else commit(Rules.applyCommand(state, { type: tool, x, y, atMs: Date.now() }));
-}
-function place(x: number, y: number, k: string, recipe: string | null): void {
-  commit(Rules.applyCommand(state!, { type: "place", x, y, kind: k, recipe, dir: preferredDir(x, y), atMs: Date.now() }));
+  if(tool==="copy"){
+    if(!copyStart){copyStart={x,y};setStatus(msg("works.pickEnd"));return;}
+    const pieces=Rules.copyStamp(state,copyStart.x,copyStart.y,x,y,layer);
+    copyStart=null;
+    if(!pieces){setStatus(msg("works.copyInvalid"));return;}
+    const id=Store.saveStamp(progress(),pieces,Date.now());
+    if(!id){setStatus(msg("works.stampsFull"));return;}
+    persist();selectStamp(id);setStatus(msg("works.saved",{n:pieces.length}));return;
+  }
+  const options={x,y,layer,atMs:Date.now()};
+  if(tool==="stamp"){
+    const stamp=stampId&&progress().stamps[stampId];
+    if(stamp&&!stamp.deleted)commit(Rules.applyCommand(state,{...options,type:"stamp",pieces:stamp.pieces}));
+    return;
+  }
+  if(tool==="remove-pipe"||tool==="remove-power"){
+    commit(Rules.applyCommand(state,{...options,type:"remove",network:tool==="remove-pipe"?"pipe":"power"}));return;
+  }
+  if(tool==="rotate"||tool==="remove"||tool==="upgrade"){
+    commit(Rules.applyCommand(state,{...options,type:tool,dir:tool==="rotate"?facing??undefined:undefined}));return;
+  }
+  if(tool==="machine"&&!recipeChoice){setStatus(msg("st.pickMachine"));return;}
+  commit(Rules.applyCommand(state,{...options,type:"place",kind:tool,recipe:tool==="machine"?recipeChoice:null,dir:facing??preferredDir(x,y)}));
 }
 
 // -- Actions ------------------------------------------------------------------------
@@ -253,11 +304,19 @@ function playEvents(events: RulesEvent[]): void {
   };
   for (const e of events) {
     switch (e.type) {
-      case "place": sfx("place"); spoke = ev(e.kind === "machine" ? "ev.placeMachine" : "ev.placeBelt"); break;
+      case "place":
+        sfx("place");
+        if(e.kind==="machine"||e.kind==="belt")spoke=ev(e.kind==="machine"?"ev.placeMachine":"ev.placeBelt");
+        else spoke=()=>T("works.placed",{name:T(`tn.${e.kind}`)});
+        break;
+      case "stamp": spoke=msg("works.pasted",{n:e.value??0}); break;
       case "remove": sfx("remove"); spoke = ev(e.kind === "machine" ? "ev.removeMachine" : "ev.removeBelt"); break;
       case "rotate": sfx("rotate"); spoke = ev("ev.rotate", { dir: e.dir ?? "" }); break;
       case "upgrade": sfx("upgrade"); spoke = ev("ev.upgrade", { n: e.level ?? 0 }); break;
       case "craft": sfx("craft"); break;
+      case "research": sfx("star"); break;
+      case "expedition-send": sfx("place"); spoke=msg("works.expeditionSent");break;
+      case "expedition-return": sfx("deliver"); spoke=msg("works.expeditionReturned");break;
       case "spawn": sfx("spawn"); break;
       case "deliver": sfx("deliver"); spoke = ev("ev.deliver", { good: e.item ?? "", n: e.value ?? 0 }); break;
       case "contract-complete": sfx("contract"); spoke = ev("ev.contract", { good: e.item ?? "" }); break;
