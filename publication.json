@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:00:57.668237+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T12:58:53.661334+00:00",
+    "coverArtUpdatedAt": "2026-12-18T14:21:17.163426+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T12:58:53.645249+00:00",
+      "deployedAt": "2026-12-18T14:21:15.343853+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.71.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "Build conveyor routes and refining machines to fulfill factory contracts within a limited number of ticks.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T12:58:53.791Z",
-  "sourceCommit": "2e601de34898763d405fc8bcce1cffaa252737c9",
-  "bytesReceived": 4601401,
-  "archiveSha256": "8996b9e21c7a9330d8dd7ed482060cff0f27cb7f6471867358ba23c887148842",
+  "publishedAt": "2026-12-18T14:21:17.549Z",
+  "sourceCommit": "51b3a175bce9e44abc3900639beeb387187a3a70",
+  "bytesReceived": 4601369,
+  "archiveSha256": "a60eeba01b511d16047f8e5c47c1338bad242cd5c03c86aa8b244254bae5182b",
   "indexSha256": "b0a7b66611a428d08d6d7d25dc7a1be30aeb0734accfb13011b89ab76f0c9745",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 4601401,
+    "bytesReceived": 4601369,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.71.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   },
   "liveVerification": {
